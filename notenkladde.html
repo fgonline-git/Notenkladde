@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Notenkladde</title>
-<!-- Notenkladde Version 1.0 vom 2026-11-05 – die Versionsnummer steht im Skript unter APP_VERSION -->
+<!-- Notenkladde Version 1.1 vom 2026-12-01 – die Versionsnummer steht im Skript unter APP_VERSION -->
 <!-- Als Web-App auf dem Home-Bildschirm: eigenes Symbol, Start im Vollbild ohne Browserleiste -->
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
@@ -731,6 +731,7 @@ body.pen .grid input{caret-color:transparent}
       <div id="grpEditBox">
         <div class="btnrow">
           <button class="btn small" type="button" id="grpKeyBtn">Notenschlüssel …</button>
+          <button class="btn small" type="button" id="grpPdf">Übersicht als PDF</button>
           <button class="btn small" type="button" id="grpAddCol">+ Spalte in dieser Gruppe</button>
           <button class="btn small" type="button" data-gmove="-1">◀ Gruppe nach links</button>
           <button class="btn small" type="button" data-gmove="1">Gruppe nach rechts ▶</button>
@@ -908,6 +909,8 @@ body.pen .grid input{caret-color:transparent}
       <div class="choice">
         <button class="btn" type="button" data-exp="all">Alle Spalten als CSV<small>Zum Öffnen in Excel oder Numbers – Noten, Punkte, Smileys und Ergebnisse</small></button>
         <button class="btn" type="button" data-exp="results">Nur Ergebnisse als CSV<small>Die Berechnungsspalten, z. B. für die Zeugnisnoten</small></button>
+        <button class="btn" type="button" data-exp="grppdf" id="expGrpBtn">Spaltengruppe als PDF<small>Übersicht einer Klassenarbeit oder Klausur: alle Aufgaben, Summe, Note, Durchschnitte und Notenspiegel</small></button>
+        <label class="field" id="expGrpBox" hidden>Spaltengruppe<select id="expGrp"></select></label>
         <button class="btn" type="button" data-exp="print">Tabelle drucken<small>So wie sie gerade zu sehen ist – eingeklappte Gruppen bleiben eingeklappt. Über den Druckdialog auch als PDF.</small></button>
       </div>
       <label class="check"><input type="checkbox" id="expNotes"> Status (E/U/N) und Notizen mit exportieren</label>
@@ -930,8 +933,8 @@ body.pen .grid input{caret-color:transparent}
    state.templates: [{id,name,calcs:[{key,title,fmt,sources:[{key,w}]}]}]  (Vorlagen für Gesamtnoten) 
                  grades:{ [colId]: { [studentId]: "Rohwert" } } }            */
 /* ============ Version – bei jeder neuen Fassung hochzählen ============ */
-const APP_VERSION = "1.0";
-const APP_DATE = "2026-11-05";
+const APP_VERSION = "1.1";
+const APP_DATE = "2026-12-01";
 const STORE_KEY = "notenkladde.v1";
 /* Läuft die Notenkladde in der Mac-App? Dann übernimmt die App Speichern, Öffnen, Sichern, Export und Druck. */
 const NATIVE = (window.__NK_NATIVE && window.webkit?.messageHandlers?.nk) ? window.__NK_NATIVE : null;
@@ -1829,12 +1832,18 @@ function buildFormPdf(jsPDF, d, st){
   doc.setProperties({ title: `Notenspiegel ${d.klasse}${d.nr ? " Nr. " + d.nr : ""}`, creator: "Notenkladde" });
   return doc;
 }
-$("#fmSave").addEventListener("click", async () => {
-  const d = formData(), st = formStats(fmCtx.g, fmCtx.col);
-  const name = `Notenspiegel_${safeName(d.klasse || fmCtx.g.name)}${d.nr ? "_Nr" + safeName(d.nr) : ""}.pdf`;
-  let jsPDF;
-  try{ jsPDF = await loadJsPdf(); }catch(e){ toast(e.message); return; }
-  const doc = buildFormPdf(jsPDF, d, st);
+// Die PDF-Standardschrift kennt nur westeuropäische Zeichen: andere Buchstaben vereinfachen (ı → i, ł → l, ş → s …)
+const PDF_OK = new Set("–—„“”‚‘’•…€‰ŠšŽžŒœŸƒˆ˜™†‡");
+const PDF_MAP = { "ı":"i", "İ":"I", "ł":"l", "Ł":"L", "đ":"d", "Đ":"D", "ħ":"h", "ŀ":"l", "ø":"ø", "ə":"e", "Ə":"E", "✓":"x", "✗":"-", "Σ":"Summe", "−":"-" };
+function pdfSafe(t){
+  return [...String(t ?? "")].map(ch => {
+    if(ch.charCodeAt(0) <= 255 || PDF_OK.has(ch)) return ch;
+    if(PDF_MAP[ch]) return PDF_MAP[ch];
+    const base = ch.normalize("NFD").replace(/[̀-ͯ]/g, "");
+    return [...base].every(c => c.charCodeAt(0) <= 255) ? base : "?";
+  }).join("");
+}
+async function savePdf(doc, name){
   if(NATIVE){
     const b64 = doc.output("datauristring").split(",")[1];
     nk({ type:"saveAs", data: b64, name, base64: true });
@@ -1843,7 +1852,138 @@ $("#fmSave").addEventListener("click", async () => {
   } else {
     await deliverFile(doc.output("blob"), name, "application/pdf");
   }
+}
+$("#fmSave").addEventListener("click", async () => {
+  const d = Object.fromEntries(Object.entries(formData()).map(([k,v]) => [k, pdfSafe(v)])), st = formStats(fmCtx.g, fmCtx.col);
+  const name = `Notenspiegel_${safeName(d.klasse || fmCtx.g.name)}${d.nr ? "_Nr" + safeName(d.nr) : ""}.pdf`;
+  let jsPDF;
+  try{ jsPDF = await loadJsPdf(); }catch(e){ toast(e.message); return; }
+  await savePdf(buildFormPdf(jsPDF, d, st), name);
 });
+
+/* ---------- Übersicht einer Spaltengruppe (Klassenarbeit/Klausur) als PDF ---------- */
+const AUTOTABLE_URL = "https://cdn.jsdelivr.net/npm/jspdf-autotable@3.8.2/dist/jspdf.plugin.autotable.min.js";
+let autoTableP = null;
+async function loadPdfWithTables(){
+  const jsPDF = await loadJsPdf();
+  if(typeof jsPDF.API.autoTable === "function") return jsPDF;
+  if(!autoTableP) autoTableP = new Promise((res, rej) => {
+    const sc = document.createElement("script"); sc.src = AUTOTABLE_URL; sc.async = true;
+    sc.onload = () => typeof jsPDF.API.autoTable === "function" ? res(jsPDF) : rej(new Error("Tabellen-Erweiterung für PDF fehlt"));
+    sc.onerror = () => { autoTableP = null; rej(new Error("PDF-Bibliothek konnte nicht geladen werden – Internetverbindung prüfen")); };
+    document.head.appendChild(sc);
+  });
+  return autoTableP;
+}
+// Zellwert als reiner Text für das PDF (Helvetica kennt kein ✓/✗/Σ)
+function pdfCell(g, c, sid){
+  let v = csvValue(g, c, sid);
+  if(c.type === "check") v = v === "✓" ? "erledigt" : v === "✗" ? "fehlt" : "";
+  if(c.type === "summe"){ const r = groupSum(g, c.groupId, sid); if(r.sum !== null && !r.complete) v += " (unvollst.)"; }
+  const n = getNote(g, c.id, sid), st = n && NOTE_ST[n.st];
+  if(st) v = (v ? v + " " : "") + st.short;
+  return String(v ?? "");
+}
+function pdfAvg(g, c){
+  const nums = [];
+  if(c.type === "punkte") g.students.forEach(s => { const p = parseValue(c, getVal(g, c.id, s.id)); if(p.ok && p.num !== null) nums.push(p.num); });
+  else if(c.type === "summe") g.students.forEach(s => { const r = groupSum(g, c.groupId, s.id); if(r.complete) nums.push(r.sum); });
+  else if(["note","np","calc","mittel"].includes(c.type)) return avgText(g, c);
+  else if(c.type === "smiley") return SMILEYS.map(([k,l]) => [l, g.students.filter(s => getVal(g, c.id, s.id) === k).length]).filter(x => x[1]).map(x => `${x[1]}× ${x[0]}`).join(", ");
+  else if(c.type === "check"){ const y = g.students.filter(s => getVal(g, c.id, s.id) === "ja").length; return y ? `${y}× erledigt` : ""; }
+  return nums.length ? fmtNum(nums.reduce((a,b) => a + b, 0) / nums.length, 1) : "–";
+}
+function colHeadPdf(g, c){
+  if(c.type === "punkte") return `${c.title || "–"}${c.max ? "\n/ " + fmtNum(c.max) : ""}`;
+  if(c.type === "summe"){ const m = sumMax(g, c); return `Summe${m ? "\n/ " + fmtNum(m) : ""}`; }
+  if(c.type === "np") return `${c.title || "NP"}\n(NP)`;
+  return c.title || "–";
+}
+function buildGroupPdf(jsPDF, g, cg){
+  const cols = g.columns.filter(c => c.groupId === cg.id);
+  const landscape = cols.length > 9;
+  const doc = new jsPDF({ unit:"mm", format:"a4", orientation: landscape ? "landscape" : "portrait" });
+  const PW = doc.internal.pageSize.getWidth(), M = 14;
+  const firstDate = cols.find(c => c.date)?.date;
+  const studs = displayStudents(g);
+  // Kopf
+  doc.setFont("helvetica", "bold"); doc.setFontSize(15);
+  doc.text(pdfSafe(cg.title || "Übersicht"), M, 18);
+  doc.setFont("helvetica", "normal"); doc.setFontSize(10); doc.setTextColor(80);
+  doc.text(pdfSafe([g.name, g.fach, g.schuljahr, firstDate ? "geschrieben am " + fmtDE(firstDate) : ""].filter(Boolean).join("  ·  ")), M, 24.5);
+  doc.setTextColor(0);
+  // Tabelle
+  const clean = rows => rows.map(r => r.map(pdfSafe));
+  const head = clean([["Nr.", "Name", ...cols.map(c => colHeadPdf(g, c))]]);
+  const body = clean(studs.map((s, i) => [String(i + 1), `${s.nachname}${s.vorname ? ", " + s.vorname : ""}`, ...cols.map(c => pdfCell(g, c, s.id))]));
+  const foot = clean([["", "Durchschnitt", ...cols.map(c => pdfAvg(g, c))]]);
+  const resultIdx = cols.map((c, i) => (c.result || c.type === "summe" || c.type === "mittel") ? i + 2 : -1).filter(i => i >= 0);
+  doc.autoTable({
+    head, body, foot, startY: 30, margin: { left: M, right: M, bottom: 16 },
+    theme: "grid", showFoot: "lastPage",
+    styles: { font:"helvetica", fontSize: cols.length > 14 ? 7.5 : 9, cellPadding: 1.4, halign:"center", valign:"middle", lineColor:[150,150,150], lineWidth:0.15, textColor:0 },
+    headStyles: { fillColor:[47,107,79], textColor:255, fontStyle:"bold" },
+    footStyles: { fillColor:[238,244,240], textColor:0, fontStyle:"bold" },
+    alternateRowStyles: { fillColor:[248,250,248] },
+    columnStyles: { 0: { cellWidth: 9, textColor:[110,110,110] }, 1: { halign:"left", cellWidth: landscape ? 52 : 46 } },
+    didParseCell: data => {
+      if(data.section === "body" && resultIdx.includes(data.column.index)) data.cell.styles.fontStyle = "bold";
+      if(data.section === "foot" && data.column.index === 1) data.cell.styles.halign = "left";
+    }
+  });
+  let y = doc.lastAutoTable.finalY + 8;
+  const need = h => { if(y + h > doc.internal.pageSize.getHeight() - 16){ doc.addPage(); y = 20; } };
+  doc.setFontSize(10);
+  // Notenspiegel der Ergebnisspalte
+  const res = groupResultCol(g, cg.id);
+  if(res && distKind(res) === "grade"){
+    const nps = g.students.map(s => gradeNp(g, res, s.id)).filter(x => x !== null && x !== undefined);
+    const buckets = [1,2,3,4,5,6].map(k => nps.filter(n => npWhole(n) === k).length);
+    const low = buckets[4] + buckets[5];
+    need(14);
+    doc.setFont("helvetica", "bold"); doc.text(pdfSafe(`Notenspiegel (${res.title || "Note"})`), M, y); y += 5.5;
+    doc.setFont("helvetica", "normal");
+    doc.text(buckets.map((n, i) => `${i + 1}: ${n}`).join("     ") + `          Ø ${avgText(g, res)}  ·  ${nps.length} ${nps.length === 1 ? "Arbeit" : "Arbeiten"}  ·  unter „ausreichend“: ${low}${nps.length ? " (" + Math.round(low / nps.length * 100) + " %)" : ""}`, M, y);
+    y += 8;
+  }
+  // Notenschlüssel
+  const max = groupMax(g, cg.id);
+  if(cg.key && max){
+    const steps = cg.key.steps;
+    // Einträge zusammenhalten: erst pro Eintrag, dann zeilenweise füllen
+    const parts = steps.slice(0, -1).map(st => `${st.label} ab ${stepPoints(st, max)}`).concat(`${steps[steps.length - 1].label} darunter`).map(pdfSafe);
+    const lines = []; let cur = "";
+    parts.forEach(pt => { const nxt = cur ? cur + "  ·  " + pt : pt; if(cur && doc.getTextWidth(nxt) > PW - 2 * M){ lines.push(cur); cur = pt; } else cur = nxt; });
+    if(cur) lines.push(cur);
+    need(6 + lines.length * 4.5);
+    doc.setFont("helvetica", "bold"); doc.text(`Notenschlüssel (${fmtNum(max)} Punkte)`, M, y); y += 5.5;
+    doc.setFont("helvetica", "normal"); doc.text(lines, M, y); y += lines.length * 4.5 + 3;
+  }
+  // Legende für Status
+  const used = Object.keys(NOTE_ST).filter(k => cols.some(c => g.students.some(s => getNote(g, c.id, s.id)?.st === k)));
+  if(used.length){
+    need(6); doc.setFontSize(8.5); doc.setTextColor(90);
+    doc.text(used.map(k => `${NOTE_ST[k].short} = ${NOTE_ST[k].label}`).join("  ·  "), M, y);
+    doc.setTextColor(0);
+  }
+  // Fußzeile auf jeder Seite
+  const pages = doc.getNumberOfPages(), stamp = new Date().toLocaleString("de-DE", { day:"2-digit", month:"2-digit", year:"numeric", hour:"2-digit", minute:"2-digit" });
+  for(let i = 1; i <= pages; i++){
+    doc.setPage(i); doc.setFontSize(8); doc.setTextColor(120);
+    const H = doc.internal.pageSize.getHeight();
+    doc.text(pdfSafe(`${g.name} · ${cg.title} · Stand ${stamp}`), M, H - 8);
+    doc.text(`Seite ${i} von ${pages}`, PW - M, H - 8, { align:"right" });
+  }
+  doc.setTextColor(0);
+  doc.setProperties({ title: `${cg.title} – ${g.name}`, creator: "Notenkladde " + APP_VERSION });
+  return doc;
+}
+async function exportGroupPdf(g, cg){
+  if(!g.columns.some(c => c.groupId === cg.id)){ toast("Diese Gruppe hat noch keine Spalten"); return; }
+  let jsPDF;
+  try{ jsPDF = await loadPdfWithTables(); }catch(e){ toast(e.message); return; }
+  await savePdf(buildGroupPdf(jsPDF, g, cg), `${safeName(cg.title)}_${safeName(g.name)}.pdf`);
+}
 $("#distForm").addEventListener("click", () => openForm(distCtx.g, distCtx.col));
 
 $("#distCopy").addEventListener("click", () => {
@@ -1947,6 +2087,7 @@ $("#dlgExport").addEventListener("click", e => {
   const g = currentGroup(); if(!g) return;
   const kind = b.dataset.exp;
   if(kind === "print"){ $("#dlgExport").close(); ui.help = false; renderMain(); setTimeout(() => NATIVE ? nk({ type:"print" }) : window.print(), 150); return; }
+  if(kind === "grppdf"){ const cg = g.colGroups.find(x => x.id === $("#expGrp").value); $("#dlgExport").close(); if(cg) exportGroupPdf(g, cg); return; }
   if(kind === "results" && !calcCols(g).length){ toast("Diese Lerngruppe hat noch keine Berechnungsspalten"); return; }
   const csv = buildCsv(g, kind === "results", $("#expNotes").checked);
   $("#dlgExport").close();
@@ -2401,7 +2542,13 @@ $("#mainInner").addEventListener("click", e => {
     case "undo": undo(); break;
     case "unsort": ui.sort = null; renderMain(); toast("Wieder alphabetisch sortiert"); break;
     case "beamer": setBeamer(!ui.beamer); break;
-    case "export": $('#dlgExport [data-exp="print"]').hidden = ART; $("#dlgExport").showModal(); break;
+    case "export": {
+      $('#dlgExport [data-exp="print"]').hidden = ART;
+      const cgs = blocks(g).filter(b => b.type === "group").map(b => g.colGroups.find(x => x.id === b.id));
+      $("#expGrpBtn").hidden = !cgs.length; $("#expGrpBox").hidden = cgs.length < 2;
+      $("#expGrp").innerHTML = cgs.map(cg => `<option value="${cg.id}">${esc(cg.title)}</option>`).join("");
+      $("#dlgExport").showModal(); break;
+    }
     case "copy-structure": {
       const src = state.groups.find(x => x.id === $("#gCopyFrom").value); if(!src) break;
       const go = () => { const n = copyStructure(src, g); save(); ui.tab = "noten"; renderMain(); toast(`${n} Spalten aus „${src.name}“ übernommen`, UNDO_ACTION); };
@@ -3110,6 +3257,7 @@ $("#dlgGroup").addEventListener("click", e => {
   const { g, cg } = grpCtx;
   if(moveBlock(g, cg.id, +m.dataset.gmove)){ save(); renderMain(); } else toast("Gruppe steht schon am Rand");
 });
+$("#grpPdf").addEventListener("click", () => { const { g, cg } = grpCtx; $("#dlgGroup").close(); exportGroupPdf(g, cg); });
 $("#grpUngroup").addEventListener("click", () => {
   const { g, cg } = grpCtx;
   g.columns.forEach(c => { if(c.groupId === cg.id){ if(c.fromKey) materialize(g, c); c.groupId = null; if(c.type === "summe") c.type = "punkte"; } });
