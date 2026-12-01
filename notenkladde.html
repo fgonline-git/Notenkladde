@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Notenkladde</title>
-<!-- Notenkladde Version 1.1 vom 2026-12-01 – die Versionsnummer steht im Skript unter APP_VERSION -->
+<!-- Notenkladde Version 1.2 vom 2026-12-01 – die Versionsnummer steht im Skript unter APP_VERSION -->
 <!-- Als Web-App auf dem Home-Bildschirm: eigenes Symbol, Start im Vollbild ohne Browserleiste -->
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
@@ -170,6 +170,9 @@ table.grid{border-collapse:separate;border-spacing:0;font-variant-numeric:tabula
 .ghbtn:hover{background:var(--accent-soft)}
 .ghtoggle{border:0;background:transparent;cursor:pointer;color:var(--muted);width:30px;height:32px;border-radius:6px;font-size:.8rem}
 .ghtoggle:hover{background:var(--accent-soft)}
+.ghpdf{border:0;background:transparent;cursor:pointer;color:var(--muted);width:32px;height:32px;border-radius:6px;display:inline-grid;place-items:center;flex:none;margin-left:auto}
+.ghpdf:hover{background:var(--accent-soft);color:var(--accent)}
+.ghpdf svg{width:17px;height:17px}
 .gstart{border-left:2px solid var(--accent)!important}
 .colbtn{display:grid;gap:1px;width:100%;min-width:64px;max-width:120px;border:0;background:transparent;cursor:pointer;padding:6px 6px;text-align:center;border-radius:0}
 .colbtn:hover{background:var(--accent-soft)}
@@ -520,7 +523,7 @@ body.pen .grid input{caret-color:transparent}
 @media print{
   @page{size:A4 landscape;margin:10mm}
   html,body{height:auto;background:#fff;color:#000}
-  .sidebar,.topbar,.toolbar,.pickbar,.helpbox,.tabs,.sync-banner,.toast,.scrim,.grip,.sigma,.pickbox,dialog,.ghtoggle{display:none!important}
+  .sidebar,.topbar,.toolbar,.pickbar,.helpbox,.tabs,.sync-banner,.toast,.scrim,.grip,.sigma,.pickbox,dialog,.ghtoggle,.ghpdf{display:none!important}
   .app{display:block;height:auto}
   .main{overflow:visible;padding:0}
   .main-inner{max-width:none;padding:0}
@@ -933,7 +936,7 @@ body.pen .grid input{caret-color:transparent}
    state.templates: [{id,name,calcs:[{key,title,fmt,sources:[{key,w}]}]}]  (Vorlagen für Gesamtnoten) 
                  grades:{ [colId]: { [studentId]: "Rohwert" } } }            */
 /* ============ Version – bei jeder neuen Fassung hochzählen ============ */
-const APP_VERSION = "1.1";
+const APP_VERSION = "1.2";
 const APP_DATE = "2026-12-01";
 const STORE_KEY = "notenkladde.v1";
 /* Läuft die Notenkladde in der Mac-App? Dann übernimmt die App Speichern, Öffnen, Sichern, Export und Druck. */
@@ -2378,6 +2381,7 @@ function gridHtml(g){
         ${ui.pick ? pickGroupBox(g, cg.id) : `<span class="grip ggrip" data-drag-grp="${cg.id}" title="Gruppe ziehen" aria-hidden="true">⠿</span>`}
         <button type="button" class="ghtoggle" data-toggle="${cg.id}" aria-label="${cg.collapsed ? "Gruppe aufklappen" : "Gruppe einklappen"}" title="${cg.collapsed ? "Aufklappen" : "Einklappen"}">${cg.collapsed ? "▶" : "▼"}</button>
         <button type="button" class="ghbtn" data-grp="${cg.id}" title="Doppelklick: Gruppe bearbeiten">${esc(cg.title)}${cg.collapsed ? ` <span class="hint">(${b.cols.length})</span>` : ""}</button>
+        ${ui.pick || !b.cols.length ? "" : `<button type="button" class="ghpdf" data-grppdf="${cg.id}" title="Übersicht als PDF exportieren" aria-label="${esc(cg.title)} als PDF exportieren"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M12 11v6M9.5 14.5 12 17l2.5-2.5"/></svg></button>`}
       </div></th>`;
     if(!vis.length) r2 += `<th class="ph gstart" scope="col" data-ph="${cg.id}"><button type="button" class="colbtn" data-grp="${cg.id}"><span class="ct">⋯</span><span class="cm">${b.cols.length ? "eingeklappt" : "leer"}</span></button></th>`;
     else vis.forEach((c,i) => r2 += colHeadHtml(g, c, i === 0));
@@ -2492,6 +2496,8 @@ $("#mainInner").addEventListener("click", e => {
   const co = e.target.closest("[data-calcopen]");
   if(co){ openCalc(g, g.columns.find(c => c.id === co.dataset.calcopen)); return; }
   if(e.target.closest(".pickbox")) return;   // Häkchen werden im change-Ereignis behandelt
+  const gp = e.target.closest("[data-grppdf]");
+  if(gp){ const cg = g.colGroups.find(x => x.id === gp.dataset.grppdf); if(cg) exportGroupPdf(g, cg); return; }
   const tg = e.target.closest("[data-toggle]");
   if(tg){ const cg = g.colGroups.find(x => x.id === tg.dataset.toggle); cg.collapsed = !cg.collapsed; save(); renderMain(); return; }
   const ce = e.target.closest("[data-calcedit]");
